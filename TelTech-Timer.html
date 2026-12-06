@@ -422,6 +422,10 @@ const store={get(k){try{return JSON.parse(localStorage.getItem(k))}catch(e){retu
 function newCode(){const a='ABCDEFGHJKMNPQRSTUVWXYZ23456789';let s='';for(let i=0;i<6;i++)s+=a[Math.floor(Math.random()*a.length)];return s}
 const RELAY='https://ntfy.sh/';
 const topic=(code,ch)=>'telntech-platform-'+code.toLowerCase()+'-'+ch;
+// Direct phone↔projector link (WebRTC via PeerJS): no daily message limits. The public relay stays as a fallback.
+const PEER_LIB='https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';
+const peerId=code=>'telntech-platform-'+code.toLowerCase();
+function loadPeer(cb){if(window.Peer)return cb(true);const sc=document.createElement('script');sc.src=PEER_LIB;sc.onload=()=>cb(!!window.Peer);sc.onerror=()=>cb(false);document.head.appendChild(sc)}
 
 /* ================= AUDIO ================= */
 let AC=null,MASTER=null,muted=false,VOL=1;
@@ -1152,7 +1156,23 @@ function onMsg(m,via){
   if(m.k==='cmd'){exec(m.a);updConn()}
 }
 if(bc)bc.onmessage=e=>{const m=e.data;if(m&&(m.room==='*'||m.room===S.room))onMsg(m,'local')};
+let peer=null;const CONNS=new Set();
+function p2pHost(){
+  try{if(peer){peer.destroy();peer=null}}catch(e){}
+  CONNS.clear();
+  if(!S.remote)return;
+  loadPeer(ok=>{if(!ok)return;
+    try{peer=new window.Peer(peerId(S.room),{debug:0});
+      peer.on('connection',c=>{c.on('open',()=>{CONNS.add(c);phoneSeen=Date.now();try{c.send(statePayload())}catch(e){}updConn()});
+        c.on('data',m=>onMsg(m,'phone'));c.on('close',()=>{CONNS.delete(c);updConn()});c.on('error',()=>{CONNS.delete(c);updConn()})});
+      peer.on('disconnected',()=>{try{peer.reconnect()}catch(e){}});
+      peer.on('error',e=>{if(e&&e.type==='unavailable-id'){/* another projector tab owns this room */}updConn()});
+    }catch(e){}
+  });
+}
+function p2pSend(o){CONNS.forEach(c=>{try{if(c.open)c.send(o)}catch(e){}})}
 function relayConnect(){
+  p2pHost();
   if(es){es.close();es=null}
   if(!S.remote||!window.EventSource){relayState='off';updConn();return}
   relayState='connecting';updConn();
@@ -1166,19 +1186,20 @@ function relayConnect(){
 let limitUntil=0;
 function relaySend(o){if(!S.remote||relayState==='off'||Date.now()<limitUntil)return;
   fetch(RELAY+topic(S.room,'s'),{method:'POST',body:JSON.stringify(o)}).then(r=>{if(r.status===429){limitUntil=Date.now()+Math.max(60,+(r.headers.get('Retry-After')||600))*1000;relayState='limit';updConn()}}).catch(()=>{})}
-function pushLocal(){if(bc)try{bc.postMessage(statePayload())}catch(e){}}
+function pushLocal(){const p=statePayload();if(bc)try{bc.postMessage(p)}catch(e){}p2pSend(p)}
 function statePayload(){const L=labels();return{k:'state',id:rid(),room:S.room,screen:S.screen,title:L.title,sub:L.sub,subBase:L.subBase,pri:L.pri,nxt:L.nxt,rem:cur(),dur:TM.dur,up:TM.up,running:TM.running,done:TM.done,phase:S.speed.phase,mode:S.open.mode,spd:SPD}}
 function pushState(force){
-  if(bc)try{bc.postMessage(statePayload())}catch(e){}
+  const p=statePayload();if(bc)try{bc.postMessage(p)}catch(e){}p2pSend(p);
   clearTimeout(stateTimer);const wait=Math.max(0,700-(Date.now()-lastPush));
-  stateTimer=setTimeout(()=>{lastPush=Date.now();relaySend(statePayload())},force?Math.min(wait,250):wait);
+  // the public relay is only used when no phone is connected directly
+  stateTimer=setTimeout(()=>{lastPush=Date.now();if(![...CONNS].some(c=>c.open))relaySend(statePayload())},force?Math.min(wait,250):wait);
 }
 setInterval(pushLocal,20000);setInterval(updConn,3000);
 function ctrlUrl(){return location.href.split('#')[0].split('?')[0]+'#ctrl='+S.room}
 function updConn(){
   const phoneOn=Date.now()-phoneSeen<600000,localOn=Date.now()-localSeen<600000;
-  $('#remDot').className='dot '+(relayState==='limit'?'err':phoneOn?'ok':relayState==='online'?'ph':relayState==='connecting'?'wait':relayState==='error'?'err':'');
-  $('#remTxt').textContent=(phoneOn?'PHONE ● ':localOn?'LOCAL ● ':'')+(relayState==='limit'?'RELAY LIMIT':relayState==='online'?'ROOM '+S.room:relayState==='connecting'?'CONNECTING…':relayState==='error'?'OFFLINE · '+S.room:'LOCAL ONLY');
+  $('#remDot').className='dot '+([...CONNS].some(c=>c.open)?'ok':relayState==='limit'?'err':phoneOn?'ok':relayState==='online'?'ph':relayState==='connecting'?'wait':relayState==='error'?'err':'');
+  $('#remTxt').textContent=(phoneOn?'PHONE ● ':localOn?'LOCAL ● ':'')+([...CONNS].some(c=>c.open)?'P2P · '+S.room:relayState==='limit'?'RELAY LIMIT':relayState==='online'?'ROOM '+S.room:relayState==='connecting'?'CONNECTING…':relayState==='error'?'OFFLINE · '+S.room:'LOCAL ONLY');
   $('#pCode').textContent=S.room;$('#pRemTxt').textContent=S.remote?'ON':'OFF';
   const url=ctrlUrl(),isFile=location.protocol==='file:';$('#pUrl').textContent=url;
   $('#pFileNote').innerHTML=isFile?'הקובץ נפתח מהמחשב (<span class="m">file://</span>), אז לטלפון אין כתובת לפתוח. מעלים ל־<span class="m">Vercel</span> ופותחים משם.':'';
@@ -1204,8 +1225,22 @@ function initController(code){
   let room=code||String(store.get('tt-ctrl-room')||''),st=null,stAt=0,es2=null,rel='off',bc2=null,lastState=0;
   try{bc2=new BroadcastChannel('tt-timer-local')}catch(e){}
   const seen2=new Set();
-  let lim=0;
-  const post=m=>{if(bc2)try{bc2.postMessage(m)}catch(e){}if(room&&Date.now()>=lim)fetch(RELAY+topic(room,'c'),{method:'POST',body:JSON.stringify(m)}).then(r=>{if(r.status===429){lim=Date.now()+Math.max(60,+(r.headers.get('Retry-After')||600))*1000;rel='limit';draw()}}).catch(()=>{})};
+  let lim=0,cpeer=null,conn=null;
+  const direct=()=>conn&&conn.open;
+  function p2pJoin(){
+    if(!room)return;try{if(cpeer){cpeer.destroy();cpeer=null}}catch(e){}conn=null;
+    loadPeer(ok=>{if(!ok)return;
+      try{cpeer=new window.Peer({debug:0});
+        cpeer.on('open',()=>{const c=cpeer.connect(peerId(room),{reliable:true});
+          c.on('open',()=>{conn=c;draw();c.send({k:'hello',id:rid(),room,from:SID})});
+          c.on('data',m=>onState(m));
+          c.on('close',()=>{conn=null;draw();setTimeout(p2pJoin,3000)});
+          c.on('error',()=>{conn=null;draw()});});
+        cpeer.on('error',e=>{conn=null;draw();if(e&&e.type==='peer-unavailable')setTimeout(p2pJoin,5000)});
+        cpeer.on('disconnected',()=>{try{cpeer.reconnect()}catch(e){}});
+      }catch(e){}});
+  }
+  const post=m=>{if(bc2)try{bc2.postMessage(m)}catch(e){}if(direct()){try{conn.send(m);return}catch(e){}}if(room&&Date.now()>=lim)fetch(RELAY+topic(room,'c'),{method:'POST',body:JSON.stringify(m)}).then(r=>{if(r.status===429){lim=Date.now()+Math.max(60,+(r.headers.get('Retry-After')||600))*1000;rel='limit';draw()}}).catch(()=>{})};
   const send=a=>{if(navigator.vibrate)navigator.vibrate(12);post({k:'cmd',a,id:rid(),room:room||'*',from:SID})};
   const hello=()=>post({k:'hello',id:rid(),room:room||'*',from:SID});
   function onState(m){if(!m||m.k!=='state'||seen2.has(m.id))return;seen2.add(m.id);if(room&&m.room!==room)return;st=m;stAt=performance.now();lastState=Date.now();draw()}
@@ -1215,11 +1250,11 @@ function initController(code){
     if(!room){rel='off';draw();return}
     store.set('tt-ctrl-room',room);rel='connecting';
     try{es2=new EventSource(RELAY+topic(room,'s')+'/sse');
-      es2.onopen=()=>{rel='online';hello();draw()};
+      es2.onopen=()=>{rel='online';if(!direct())hello();draw()};
       es2.onerror=()=>{rel=es2&&es2.readyState===2?'error':'connecting';draw()};
       es2.onmessage=e=>{try{const o=JSON.parse(e.data);if(o.event&&o.event!=='message')return;onState(JSON.parse(o.message))}catch(err){}};
     }catch(e){rel='error'}
-    hello();draw();
+    p2pJoin();draw();
   }
   let helloN=0;setInterval(()=>{if(!st&&helloN<6){helloN++;hello()}},20000);
   const tt=()=>{if(!st)return 0;const dt=st.running?(performance.now()-stAt)/1000*(st.spd||1):0;return st.up?st.rem+dt:Math.max(0,st.rem-dt)};
@@ -1253,9 +1288,10 @@ function initController(code){
     draw();
   }
   function draw(){
-    const fresh=!!st&&(rel==='online'||Date.now()-lastState<45000),dot=$('#cDot'),s=$('#cSt');
+    const fresh=!!st&&(direct()||rel==='online'||Date.now()-lastState<45000),dot=$('#cDot'),s=$('#cSt');
+    if(dot&&direct()&&st){dot.className='dot ok';s.textContent='LIVE · P2P · '+room}else
     if(rel==='limit'){dot.className='dot err';s.textContent='RELAY LIMIT';const n=$('#cSub');if(n&&!st)n.textContent='השרת החינמי הגיע למכסה היומית. נסו לעבור לגלישה סלולרית.';return}
-    if(dot){dot.className='dot '+(fresh?'ok':rel==='online'?'ph':rel==='connecting'?'wait':rel==='error'?'err':'');
+    else if(dot){dot.className='dot '+(fresh?'ok':rel==='online'?'ph':rel==='connecting'?'wait':rel==='error'?'err':'');
       s.textContent=fresh?'LIVE · '+(room||'LOCAL'):rel==='online'?'ROOM '+room+' · WAITING':rel==='connecting'?'CONNECTING…':rel==='error'?'NO CONNECTION':room?'ROOM '+room:'LOCAL'}
     if(!st||!$('#cNow'))return;
     $('#cTitle').textContent=st.title;{let sub=st.sub;if(st.screen==='speed'&&st.phase==='session'&&st.subBase){const sg=Math.min(3,Math.max(0,Math.floor((st.dur-tt())/60)));sub=st.subBase+' · '+SEGS[sg]}$('#cSub').innerHTML=T(sub)}$('#cPri').innerHTML=T(st.pri);
