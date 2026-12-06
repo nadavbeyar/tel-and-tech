@@ -564,11 +564,11 @@ function tick(){
     const r=cur();
     if(S.screen==='speed'&&S.speed.phase==='session'){
       const seg=Math.min(3,Math.floor((TM.dur-r)/60));
-      if(seg!==TM.lastSeg&&r>.05){TM.lastSeg=seg;sGong();pushState()}
+      if(seg!==TM.lastSeg&&r>.05){TM.lastSeg=seg;sGong();pushLocal()}
     }
     if(S.screen==='open'){
       const e=TM.up?r:TM.dur-r,idx=Math.floor(e/60);
-      if(TM.lastSeg>=0&&idx!==TM.lastSeg&&(TM.up||r>.05)){TM.lastSeg=idx;dong();glitch('quick');if(!TM.up&&idx===4)setTimeout(()=>say('oneminute'),1100);pushState()}
+      if(TM.lastSeg>=0&&idx!==TM.lastSeg&&(TM.up||r>.05)){TM.lastSeg=idx;dong();glitch('quick');if(!TM.up&&idx===4)setTimeout(()=>say('oneminute'),1100);pushLocal()}
       if(!TM.up){const cd=Math.ceil(r-1e-6);if(cd>=1&&cd<=5&&cd<TM.lastCd){TM.lastCd=cd;say(['','one','two','three','four','five'][cd])}}
     }
     if(!TM.up&&r<=0){TM.running=false;TM.rem=0;TM.done=true;onDone();flash();renderFoot();pushState()}
@@ -655,7 +655,7 @@ function exec(a){
 /* ---------- labels (shared with phone) ---------- */
 function labels(){
   const sc=S.screen,r=S.speed.round,tm=S.groups.team;
-  let title=SCREENS.find(s=>s[0]===sc)[2],sub='',pri='',nxt='הבא';
+  let title=SCREENS.find(s=>s[0]===sc)[2],sub='',subBase='',pri='',nxt='הבא';
   const resume=!TM.up?TM.rem<TM.dur-.01:TM.rem>0;
   const basic=()=>TM.running?'השהיה':(resume?'המשך':'הפעלה');
   if(sc==='welcome'){sub=WST?'מחזור ראשון · התוכנית':'מחזור ראשון · שער';pri=WST?'כניסה לטיימרים ←':'הצגת התוכנית ←'}
@@ -663,13 +663,13 @@ function labels(){
   if(sc==='speed'){
     const q=SPEED[r-1];
     if(S.speed.phase==='switch')sub='החלפה · עוגן סטטי נשאר, בן זוג נע קדימה';
-    else{const seg=Math.min(3,Math.max(0,Math.floor((TM.dur-cur())/60)));sub='סבב '+p2(r)+' · '+q.he+' · '+SEGS[seg]}
+    else{const seg=Math.min(3,Math.max(0,Math.floor((TM.dur-cur())/60)));sub='סבב '+p2(r)+' · '+q.he+' · '+SEGS[seg];subBase='סבב '+p2(r)+' · '+q.he}
     pri=TM.running?'השהיה':TM.done?(S.speed.phase==='session'?'מעבר 00:30 ←':(r<3?'סבב '+p2(r+1)+' ←':'לעבודה בצוותים ←')):basic();
     nxt=r<3?'סבב הבא':'לצוותים';
   }
   if(sc==='groups'){title='עבודה בקבוצות';sub='צוות '+p2(tm)+'/05 · כל הקבוצות במקביל';pri=TM.running?'השהיה':TM.done?(tm<5?'צוות '+p2(tm+1)+' ←':'זמן פתוח ←'):basic();nxt=tm<5?'צוות הבא':'זמן פתוח'}
   if(sc==='open'){sub=S.open.mode==='up'?'ספירה עולה':'ספירה לאחור';pri=TM.running?'השהיה':TM.done?'עוד 05:00':basic();nxt='סבב צוותים חדש'}
-  return {title,sub,pri,nxt};
+  return {title,sub,subBase,pri,nxt};
 }
 
 /* ================= DISPLAY rendering ================= */
@@ -1163,24 +1163,27 @@ function relayConnect(){
     es.onmessage=e=>{try{const o=JSON.parse(e.data);if(o.event&&o.event!=='message')return;onMsg(JSON.parse(o.message),'phone')}catch(err){}};
   }catch(e){relayState='error';updConn()}
 }
-function relaySend(o){if(!S.remote||relayState==='off')return;fetch(RELAY+topic(S.room,'s'),{method:'POST',body:JSON.stringify(o)}).catch(()=>{})}
-function statePayload(){const L=labels();return{k:'state',id:rid(),room:S.room,screen:S.screen,title:L.title,sub:L.sub,pri:L.pri,nxt:L.nxt,rem:cur(),dur:TM.dur,up:TM.up,running:TM.running,done:TM.done,phase:S.speed.phase,mode:S.open.mode,spd:SPD}}
+let limitUntil=0;
+function relaySend(o){if(!S.remote||relayState==='off'||Date.now()<limitUntil)return;
+  fetch(RELAY+topic(S.room,'s'),{method:'POST',body:JSON.stringify(o)}).then(r=>{if(r.status===429){limitUntil=Date.now()+Math.max(60,+(r.headers.get('Retry-After')||600))*1000;relayState='limit';updConn()}}).catch(()=>{})}
+function pushLocal(){if(bc)try{bc.postMessage(statePayload())}catch(e){}}
+function statePayload(){const L=labels();return{k:'state',id:rid(),room:S.room,screen:S.screen,title:L.title,sub:L.sub,subBase:L.subBase,pri:L.pri,nxt:L.nxt,rem:cur(),dur:TM.dur,up:TM.up,running:TM.running,done:TM.done,phase:S.speed.phase,mode:S.open.mode,spd:SPD}}
 function pushState(force){
   if(bc)try{bc.postMessage(statePayload())}catch(e){}
   clearTimeout(stateTimer);const wait=Math.max(0,700-(Date.now()-lastPush));
   stateTimer=setTimeout(()=>{lastPush=Date.now();relaySend(statePayload())},force?Math.min(wait,250):wait);
 }
-setInterval(()=>pushState(),20000);setInterval(updConn,3000);
+setInterval(pushLocal,20000);setInterval(updConn,3000);
 function ctrlUrl(){return location.href.split('#')[0].split('?')[0]+'#ctrl='+S.room}
 function updConn(){
-  const phoneOn=Date.now()-phoneSeen<50000,localOn=Date.now()-localSeen<50000;
-  $('#remDot').className='dot '+(phoneOn?'ok':relayState==='online'?'ph':relayState==='connecting'?'wait':relayState==='error'?'err':'');
-  $('#remTxt').textContent=(phoneOn?'PHONE ● ':localOn?'LOCAL ● ':'')+(relayState==='online'?'ROOM '+S.room:relayState==='connecting'?'CONNECTING…':relayState==='error'?'OFFLINE · '+S.room:'LOCAL ONLY');
+  const phoneOn=Date.now()-phoneSeen<600000,localOn=Date.now()-localSeen<600000;
+  $('#remDot').className='dot '+(relayState==='limit'?'err':phoneOn?'ok':relayState==='online'?'ph':relayState==='connecting'?'wait':relayState==='error'?'err':'');
+  $('#remTxt').textContent=(phoneOn?'PHONE ● ':localOn?'LOCAL ● ':'')+(relayState==='limit'?'RELAY LIMIT':relayState==='online'?'ROOM '+S.room:relayState==='connecting'?'CONNECTING…':relayState==='error'?'OFFLINE · '+S.room:'LOCAL ONLY');
   $('#pCode').textContent=S.room;$('#pRemTxt').textContent=S.remote?'ON':'OFF';
   const url=ctrlUrl(),isFile=location.protocol==='file:';$('#pUrl').textContent=url;
   $('#pFileNote').innerHTML=isFile?'הקובץ נפתח מהמחשב (<span class="m">file://</span>), אז לטלפון אין כתובת לפתוח. מעלים ל־<span class="m">Vercel</span> ופותחים משם.':'';
   const qr=$('#qr');if(!isFile){const src='https://api.qrserver.com/v1/create-qr-code/?size=340x340&margin=8&data='+encodeURIComponent(url);if(qr.dataset.src!==src){qr.dataset.src=src;qr.src=src;qr.style.display=''}}else qr.style.display='none';
-  $('#pStatus').innerHTML=`ערוץ אלחוטי: <b class="m">${relayState.toUpperCase()}</b> · טלפון: <b>${phoneOn?'מחובר':'לא זוהה'}</b> · חלון מקומי: <b>${localOn?'מחובר':'—'}</b>`;
+  $('#pStatus').innerHTML=(relayState==='limit'?'<b>שרת השלט החינמי (<span class="m">ntfy.sh</span>) חסם זמנית את הרשת הזו כי היא עברה את המכסה היומית. השלט בחלון נוסף באותו מחשב ממשיך לעבוד. בטלפון: לעבור לגלישה סלולרית.</b><br>':'')+`ערוץ אלחוטי: <b class="m">${relayState.toUpperCase()}</b> · טלפון: <b>${phoneOn?'מחובר':'לא זוהה'}</b> · חלון מקומי: <b>${localOn?'מחובר':'—'}</b>`;
 }
 function panel(){$('#panel').classList.toggle('open');updConn();renderSnd()}
 $('#remBtn').onclick=panel;$('#pClose').onclick=panel;
@@ -1201,7 +1204,8 @@ function initController(code){
   let room=code||String(store.get('tt-ctrl-room')||''),st=null,stAt=0,es2=null,rel='off',bc2=null,lastState=0;
   try{bc2=new BroadcastChannel('tt-timer-local')}catch(e){}
   const seen2=new Set();
-  const post=m=>{if(bc2)try{bc2.postMessage(m)}catch(e){}if(room)fetch(RELAY+topic(room,'c'),{method:'POST',body:JSON.stringify(m)}).catch(()=>{})};
+  let lim=0;
+  const post=m=>{if(bc2)try{bc2.postMessage(m)}catch(e){}if(room&&Date.now()>=lim)fetch(RELAY+topic(room,'c'),{method:'POST',body:JSON.stringify(m)}).then(r=>{if(r.status===429){lim=Date.now()+Math.max(60,+(r.headers.get('Retry-After')||600))*1000;rel='limit';draw()}}).catch(()=>{})};
   const send=a=>{if(navigator.vibrate)navigator.vibrate(12);post({k:'cmd',a,id:rid(),room:room||'*',from:SID})};
   const hello=()=>post({k:'hello',id:rid(),room:room||'*',from:SID});
   function onState(m){if(!m||m.k!=='state'||seen2.has(m.id))return;seen2.add(m.id);if(room&&m.room!==room)return;st=m;stAt=performance.now();lastState=Date.now();draw()}
@@ -1217,7 +1221,7 @@ function initController(code){
     }catch(e){rel='error'}
     hello();draw();
   }
-  setInterval(hello,15000);
+  let helloN=0;setInterval(()=>{if(!st&&helloN<6){helloN++;hello()}},20000);
   const tt=()=>{if(!st)return 0;const dt=st.running?(performance.now()-stAt)/1000*(st.spd||1):0;return st.up?st.rem+dt:Math.max(0,st.rem-dt)};
   root.innerHTML=`<div class="c-top"><div class="b"><i class="sq"></i><span>תל</span><span class="mf">&amp;</span><span class="m">tech</span><span class="mf">//</span><span class="m">REMOTE</span></div><div class="c-st"><span class="dot" id="cDot"></span><span class="m" id="cSt"></span></div></div>
     <div id="cBody"></div><div class="c-foot"><span class="m">THE PLATFORM // TLV</span><button class="m" id="cRoom" style="text-decoration:underline">ROOM</button></div>`;
@@ -1249,11 +1253,12 @@ function initController(code){
     draw();
   }
   function draw(){
-    const fresh=Date.now()-lastState<45000,dot=$('#cDot'),s=$('#cSt');
+    const fresh=!!st&&(rel==='online'||Date.now()-lastState<45000),dot=$('#cDot'),s=$('#cSt');
+    if(rel==='limit'){dot.className='dot err';s.textContent='RELAY LIMIT';const n=$('#cSub');if(n&&!st)n.textContent='השרת החינמי הגיע למכסה היומית. נסו לעבור לגלישה סלולרית.';return}
     if(dot){dot.className='dot '+(fresh?'ok':rel==='online'?'ph':rel==='connecting'?'wait':rel==='error'?'err':'');
       s.textContent=fresh?'LIVE · '+(room||'LOCAL'):rel==='online'?'ROOM '+room+' · WAITING':rel==='connecting'?'CONNECTING…':rel==='error'?'NO CONNECTION':room?'ROOM '+room:'LOCAL'}
     if(!st||!$('#cNow'))return;
-    $('#cTitle').textContent=st.title;$('#cSub').innerHTML=T(st.sub);$('#cPri').innerHTML=T(st.pri);
+    $('#cTitle').textContent=st.title;{let sub=st.sub;if(st.screen==='speed'&&st.phase==='session'&&st.subBase){const sg=Math.min(3,Math.max(0,Math.floor((st.dur-tt())/60)));sub=st.subBase+' · '+SEGS[sg]}$('#cSub').innerHTML=T(sub)}$('#cPri').innerHTML=T(st.pri);
     $('#cTog').textContent=st.running?'השהיה':'הפעלה';$('#cNx').innerHTML=T(st.nxt)+' <span class="m">←</span>';
     $('#cSw').classList.toggle('hide',st.screen!=='speed');$('#cMode').classList.toggle('hide',st.screen!=='open');
     $('#cMode').textContent=st.mode==='up'?'מעבר לספירה לאחור':'מעבר לספירה עולה';
